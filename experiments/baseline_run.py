@@ -1,4 +1,4 @@
-"""Single-global-model baselines for the main go/no-go comparison:
+"""Single-global-model baselines for the MVP go/no-go (Section 16):
 FedAvg, FedProx, Krum, Trimmed Mean. Malicious agents apply the same model
 poisoning attack used against TACT (attacks/poisoning.py), for a fair
 comparison. One method + one seed per invocation, writing to its own output
@@ -16,13 +16,18 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from agents.agent import Agent
+from attacks.alie import alie_attack
+from attacks.backdoor import TriggeredEvalDataset, TriggeredTrainDataset, select_controlled_malicious_ids
 from attacks.poisoning import poison_update, poison_update_bounded
 from baselines.fltrust import carve_root_set, fltrust_aggregate
 from baselines.krum import krum_select
 from baselines.trimmed_mean import trimmed_mean_aggregate
 from data.cifar10 import load_cifar10
+from data.tinyimagenet import load_tinyimagenet
 from data.partition import dirichlet_partition
 from models.resnet9 import ResNet9
+
+DATASET_NUM_CLASSES = {"cifar10": 10, "tinyimagenet": 200}
 
 
 def is_finite_state(state):
@@ -67,6 +72,12 @@ def main():
     ap.add_argument("--poison_lambda", type=float, default=1.0)
     ap.add_argument("--poison_bounded", action="store_true")
     ap.add_argument("--poison_max_norm", type=float, default=800.0)
+    ap.add_argument("--attack_type", type=str, default="reversal", choices=["reversal", "alie", "backdoor"])
+    ap.add_argument("--alie_z", type=float, default=1.0)
+    ap.add_argument("--backdoor_target_label", type=int, default=0)
+    ap.add_argument("--backdoor_poison_frac", type=float, default=0.5)
+    ap.add_argument("--backdoor_trigger_size", type=int, default=4)
+    ap.add_argument("--backdoor_trigger_value", type=float, default=2.5)
     ap.add_argument("--fedprox_mu", type=float, default=0.01)
     ap.add_argument("--fltrust_root_size", type=int, default=250, help="Size of the server's held-out clean root set.")
     ap.add_argument(
@@ -81,6 +92,7 @@ def main():
         "honest ones (verified directly: 1 epoch gives cos in [-0.58,-0.49] "
         "for all clients; 3+ epochs gives a stable, consistent [+0.55,+0.70]).",
     )
+    ap.add_argument("--dataset", type=str, default="cifar10", choices=["cifar10", "tinyimagenet"])
     ap.add_argument("--data_root", type=str, default=os.path.join(os.path.dirname(__file__), "..", "data", "raw"))
     ap.add_argument("--out", type=str, required=True)
     ap.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
@@ -99,7 +111,11 @@ def main():
     device = args.device
     print(f"[{args.method} seed={args.seed}] device={device}")
 
-    train_set, test_set = load_cifar10(root=args.data_root)
+    num_classes = DATASET_NUM_CLASSES[args.dataset]
+    if args.dataset == "tinyimagenet":
+        train_set, test_set = load_tinyimagenet(root=args.data_root)
+    else:
+        train_set, test_set = load_cifar10(root=args.data_root)
     labels = np.array(train_set.targets)
 
     server_agent = None
@@ -113,15 +129,42 @@ def main():
         # dataset's indices.
         root_indices, remaining_indices = carve_root_set(labels, args.fltrust_root_size, seed=args.seed)
         remaining_labels = labels[remaining_indices]
-        rel_client_idxs = dirichlet_partition(remaining_labels, args.num_agents, args.alpha, seed=args.seed)
+        rel_client_idxs = dirichlet_partition(remaining_labels, args.num_agents, args.alpha, num_classes=num_classes, seed=args.seed)
         client_idxs = [remaining_indices[rel].tolist() for rel in rel_client_idxs]
         print(f"[fltrust] root set size={len(root_indices)}, client pool reduced by same amount")
     else:
-        client_idxs = dirichlet_partition(labels, args.num_agents, args.alpha, seed=args.seed)
+        client_idxs = dirichlet_partition(labels, args.num_agents, args.alpha, num_classes=num_classes, seed=args.seed)
 
-    malicious_ids = set(range(args.num_malicious))
+    if args.attack_type == "backdoor":
+        # Same rationale and identical selection as tact_prototype.py (same
+        # function, same inputs) so TACT and the baselines face the exact
+        # same attacker set per seed, with combined data share controlled
+        # close to nominal and no artificially favorable/unfavorable
+        # target-label purity.
+        malicious_ids, mal_selection_info = select_controlled_malicious_ids(
+            client_idxs, labels, args.num_malicious, args.backdoor_target_label, args.seed
+        )
+        print(
+            f"Malicious selection (controlled): share={mal_selection_info['share']:.3f} "
+            f"target_label_fracs={[round(f, 3) for f in mal_selection_info['fracs']]} "
+            f"tol={mal_selection_info['tol']:.3f}"
+        )
+    else:
+        malicious_ids = set(range(args.num_malicious))
 
-    model_fn = lambda: ResNet9(num_classes=10)
+    def backdoor_wrapper(i):
+        if args.attack_type != "backdoor" or i not in malicious_ids:
+            return None
+        return lambda subset: TriggeredTrainDataset(
+            subset,
+            target_label=args.backdoor_target_label,
+            poison_frac=args.backdoor_poison_frac,
+            trigger_size=args.backdoor_trigger_size,
+            trigger_value=args.backdoor_trigger_value,
+            seed=args.seed * 1000 + i,
+        )
+
+    model_fn = lambda: ResNet9(num_classes=num_classes)
     agents = [
         Agent(
             i,
@@ -133,6 +176,7 @@ def main():
             lr=args.lr,
             is_malicious=(i in malicious_ids),
             seed=args.seed,
+            train_dataset_wrapper=backdoor_wrapper(i),
         )
         for i in range(args.num_agents)
     ]
@@ -153,11 +197,20 @@ def main():
         server_agent.set_state(global_state)
 
     test_loader = torch.utils.data.DataLoader(test_set, batch_size=256, shuffle=False)
+    asr_loader = None
+    if args.attack_type == "backdoor":
+        asr_set = TriggeredEvalDataset(
+            test_set,
+            target_label=args.backdoor_target_label,
+            trigger_size=args.backdoor_trigger_size,
+            trigger_value=args.backdoor_trigger_value,
+        )
+        asr_loader = torch.utils.data.DataLoader(asr_set, batch_size=256, shuffle=False)
 
     os.makedirs(os.path.dirname(args.out), exist_ok=True)
     with open(args.out, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["round", "test_acc", "trust_honest", "trust_malicious", "round_time_s"])
+        writer.writerow(["round", "test_acc", "trust_honest", "trust_malicious", "asr", "round_time_s"])
 
         for rnd in range(1, args.rounds + 1):
             t0 = time.time()
@@ -170,14 +223,28 @@ def main():
                     agent.local_train(epochs=args.local_epochs, prox_mu=args.fedprox_mu, global_state=global_state)
                 else:
                     agent.local_train(epochs=args.local_epochs)
-                st = agent.get_state()
-                if i in malicious_ids:
-                    if args.poison_bounded:
-                        st = poison_update_bounded(prev_state, st, lam=args.poison_lambda, max_norm=args.poison_max_norm)
-                    else:
-                        st = poison_update(prev_state, st, lam=args.poison_lambda)
-                states.append(st)
+                states.append(agent.get_state())
                 sizes.append(len(agent.indices))
+
+            if malicious_ids and args.attack_type != "backdoor":
+                # 'backdoor' is excluded here: the attack is already baked into each
+                # malicious agent's poisoned local training data (TriggeredTrainDataset,
+                # passed at Agent construction), so its submitted state is its genuinely,
+                # honestly-trained model -- no post-training weight manipulation.
+                if args.attack_type == "alie":
+                    # Statistics over ALL submitted states, not a ground-truth honest
+                    # subset -- same construction as tact_prototype.py/personalized_median.py.
+                    alie_state = alie_attack(states, z=args.alie_z)
+                    for i in malicious_ids:
+                        states[i] = alie_state  # all colluding attackers submit the identical crafted state
+                else:
+                    for i in malicious_ids:
+                        st = states[i]
+                        if args.poison_bounded:
+                            st = poison_update_bounded(prev_state, st, lam=args.poison_lambda, max_norm=args.poison_max_norm)
+                        else:
+                            st = poison_update(prev_state, st, lam=args.poison_lambda)
+                        states[i] = st
 
             trust_honest, trust_malicious = float("nan"), float("nan")
 
@@ -210,12 +277,13 @@ def main():
 
             global_model.load_state_dict(global_state)
             test_acc = eval_model(global_model, test_loader, device)
+            asr = eval_model(global_model, asr_loader, device) if asr_loader is not None else float("nan")
             elapsed = time.time() - t0
             print(
                 f"[{args.method} seed={args.seed}] round {rnd:3d}/{args.rounds} | acc {test_acc:.4f} | "
-                f"trust_h {trust_honest:.3f} | trust_m {trust_malicious:.3f} | {elapsed:.1f}s"
+                f"trust_h {trust_honest:.3f} | trust_m {trust_malicious:.3f} | asr {asr:.3f} | {elapsed:.1f}s"
             )
-            writer.writerow([rnd, test_acc, trust_honest, trust_malicious, elapsed])
+            writer.writerow([rnd, test_acc, trust_honest, trust_malicious, asr, elapsed])
             f.flush()
 
     print(f"Done: {args.out}")

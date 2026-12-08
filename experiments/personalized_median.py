@@ -32,8 +32,11 @@ from attacks.alie import alie_attack
 from attacks.poisoning import poison_update, poison_update_bounded
 from baselines.median import median_aggregate
 from data.cifar10 import load_cifar10
+from data.tinyimagenet import load_tinyimagenet
 from data.partition import dirichlet_partition
 from models.resnet9 import ResNet9
+
+DATASET_NUM_CLASSES = {"cifar10": 10, "tinyimagenet": 200}
 
 
 def is_finite_state(state):
@@ -55,6 +58,7 @@ def main():
     ap.add_argument("--poison_max_norm", type=float, default=800.0)
     ap.add_argument("--attack_type", type=str, default="reversal", choices=["reversal", "alie"])
     ap.add_argument("--alie_z", type=float, default=1.0)
+    ap.add_argument("--dataset", type=str, default="cifar10", choices=["cifar10", "tinyimagenet"])
     ap.add_argument("--data_root", type=str, default=os.path.join(os.path.dirname(__file__), "..", "data", "raw"))
     ap.add_argument("--out", type=str, default=os.path.join(os.path.dirname(__file__), "..", "results", "personalized_median.csv"))
     ap.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
@@ -65,16 +69,20 @@ def main():
     device = args.device
     print(f"Device: {device}")
 
-    train_set, test_set = load_cifar10(root=args.data_root)
+    num_classes = DATASET_NUM_CLASSES[args.dataset]
+    if args.dataset == "tinyimagenet":
+        train_set, test_set = load_tinyimagenet(root=args.data_root)
+    else:
+        train_set, test_set = load_cifar10(root=args.data_root)
     labels = np.array(train_set.targets)
-    client_idxs = dirichlet_partition(labels, args.num_agents, args.alpha, seed=args.seed)
+    client_idxs = dirichlet_partition(labels, args.num_agents, args.alpha, num_classes=num_classes, seed=args.seed)
     print("Client shard sizes:", [len(x) for x in client_idxs])
 
     malicious_ids = set(range(args.num_malicious))
     honest_ids = [i for i in range(args.num_agents) if i not in malicious_ids]
     print(f"Malicious agents: {sorted(malicious_ids)} | Honest agents: {honest_ids}")
 
-    model_fn = lambda: ResNet9(num_classes=10)
+    model_fn = lambda: ResNet9(num_classes=num_classes)
     agents = [
         Agent(
             i, train_set, client_idxs[i], model_fn, device,

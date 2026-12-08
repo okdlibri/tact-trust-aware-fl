@@ -1,5 +1,5 @@
-"""Compact heterogeneity x attack factorial:
-alpha in {1.0, 0.5, 0.1} x attack in {none, bounded}, frozen
+"""Compact heterogeneity x attack factorial (Section 5 of the experiment
+review): alpha in {1.0, 0.5, 0.1} x attack in {none, bounded}, frozen
 TACT configuration (momentum=0.3). Goal: establish whether TACT degrades
 gracefully as heterogeneity increases, and whether adversarial behavior
 becomes harder to distinguish from honest distributional variation as

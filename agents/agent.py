@@ -20,7 +20,9 @@ class Agent:
         lr=0.01,
         is_malicious=False,
         val_frac=0.15,
+        train_frac=1.0,
         seed=0,
+        train_dataset_wrapper=None,
     ):
         self.id = agent_id
         self.indices = list(indices)
@@ -38,9 +40,25 @@ class Agent:
         n_val = max(1, int(len(self.indices) * val_frac))
         val_idx = [self.indices[i] for i in perm[:n_val]]
         train_idx = [self.indices[i] for i in perm[n_val:]]
+        if train_frac < 1.0:
+            # 'Poorly-trained honest agent' condition (TACT_Revision_Plan.md, New
+            # experiments item 3): shrink only the training portion, continuing to draw
+            # from the same seeded permutation `perm` already used for the val/train
+            # split above, so the validation split is byte-identical to the
+            # train_frac=1.0 case -- only this agent's own training data shrinks, not
+            # what it uses to judge peers.
+            n_keep = max(1, int(len(train_idx) * train_frac))
+            train_idx = train_idx[:n_keep]
 
+        train_subset = Subset(dataset, train_idx)
+        if train_dataset_wrapper is not None:
+            # e.g. attacks/backdoor.py's TriggeredTrainDataset: poisons a
+            # fraction of this agent's own local training data. Training
+            # itself (below) is unmodified -- the attack is learned through
+            # ordinary gradient descent, not injected into the weights.
+            train_subset = train_dataset_wrapper(train_subset)
         self.loader = DataLoader(
-            Subset(dataset, train_idx), batch_size=batch_size, shuffle=True, drop_last=len(train_idx) > batch_size
+            train_subset, batch_size=batch_size, shuffle=True, drop_last=len(train_idx) > batch_size
         )
         self.val_loader = DataLoader(Subset(dataset, val_idx), batch_size=256, shuffle=False)
 

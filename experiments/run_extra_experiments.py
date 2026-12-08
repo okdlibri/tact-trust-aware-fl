@@ -1,10 +1,11 @@
 """Driver for the three follow-up experiments requested after the MVP go/no-go:
 
-1. Heterogeneity sweep: num_malicious=0, alpha in {10,1,0.5,0.1}.
+1. Heterogeneity sweep (Section 20): num_malicious=0, alpha in {10,1,0.5,0.1}.
    Tests whether heterogeneity alone causes false isolation of honest agents.
-2. Adaptive attacker: malicious agents behave honestly for 20 rounds, then
-   start poisoning, under high heterogeneity (alpha=0.1). Tests detection delay.
-3. Ablation study: TACT-no-UQ, TACT-no-history, TACT-no-adaptation,
+2. Adaptive attacker (Section 21 / Section 14 Attack 4): malicious agents behave
+   honestly for 20 rounds, then start poisoning. High heterogeneity (alpha=0.1),
+   the "most important case" per Section 17. Tests detection delay.
+3. Ablation study (Section 24): TACT-no-UQ, TACT-no-history, TACT-no-adaptation,
    TACT-no-trust, same MVP config (10 agents, 8 honest/2 malicious, alpha=0.5,
    poisoning from round 1) as the already-collected TACT-full runs, for direct
    comparison.
@@ -35,8 +36,8 @@ for alpha in [10, 1, 0.5, 0.1]:
         }
     )
 
-# 2. Adaptive attacker: high heterogeneity + delayed-onset poisoning.
-# 20% malicious, honest for 20 rounds, attack from round 21.
+# 2. Adaptive attacker: high heterogeneity + delayed-onset poisoning (Section 17's
+# "most important case"). 20% malicious, honest for 20 rounds, attack from round 21.
 CONFIGS.append(
     {
         "name": "adaptive_alpha0.1_mal20pct_onset21",

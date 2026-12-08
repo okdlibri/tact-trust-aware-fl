@@ -1,4 +1,4 @@
-"""Model poisoning via update negation (gradient/update reversal).
+"""Attack 2 from the plan (Section 14): model poisoning via update negation.
 
 poisoned_update = -lambda * honest_update, applied on top of the agent's own
 pre-round state, so a malicious agent still LOOKS like it trained (parameters

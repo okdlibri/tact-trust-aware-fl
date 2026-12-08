@@ -1,7 +1,7 @@
-"""Adaptive collaboration policy: trust changes behavior, not just a
-diagnostic score.
+"""Adaptive collaboration policy (plan Section 9.3): trust changes behavior,
+not just a diagnostic score.
 
-Thresholds are deliberately simple and rule-based (no learned/RL policy).
+Thresholds are deliberately simple, rule-based (no RL per Section 25).
 """
 import torch
 
